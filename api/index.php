@@ -1,0 +1,77 @@
+<?php
+
+/**
+ * InvenTrack Pro - REST API Entry Point
+ * URL: /api/index.php?endpoint=products&method=list
+ * Header required: X-API-KEY: your_key_here
+ */
+
+require_once __DIR__ . '/../config/app.php';
+require_once __DIR__ . '/../config/database.php';
+
+header('Content-Type: application/json');
+header('Access-Control-Allow-Origin: https://iqbal.app');
+header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE');
+header('Access-Control-Allow-Headers: Content-Type, X-API-KEY');
+
+// Handle preflight
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit;
+}
+
+// -- API Key Validation --
+$apiKey = $_SERVER['HTTP_X_API_KEY'] ?? '';
+
+if (empty($apiKey)) {
+    apiError(401, 'API key is required. Pass it in X-API-KEY header.');
+}
+
+$db      = Database::getInstance();
+$keyData = $db->fetchOne("SELECT * FROM api_keys WHERE api_key = ? AND is_active = 1", [$apiKey]);
+
+if (!$keyData) {
+    apiError(401, 'Invalid or inactive API key.');
+}
+
+// Update last used timestamp
+$db->execute("UPDATE api_keys SET last_used_at = NOW() WHERE id = ?", [$keyData['id']]);
+
+// Parse permissions
+$keyPermissions = json_decode($keyData['permissions'] ?? '{}', true) ?? [];
+
+// -- Route Request --
+$endpoint = preg_replace('/[^a-z0-9_]/', '', strtolower($_GET['endpoint'] ?? ''));
+$method   = $_SERVER['REQUEST_METHOD'];
+$body     = json_decode(file_get_contents('php://input'), true) ?? [];
+
+// Load v1 routes
+$endpointFile = __DIR__ . '/v1/' . $endpoint . '.php';
+
+if (empty($endpoint) || !file_exists($endpointFile)) {
+    apiError(404, "Endpoint '{$endpoint}' not found.");
+}
+
+require_once $endpointFile;
+
+// -- Helper Functions --
+function apiSuccess(array $data, int $code = 200): void {
+    http_response_code($code);
+    echo json_encode(['success' => true, ...$data]);
+    exit;
+}
+
+function apiError(int $code, string $message): void {
+    http_response_code($code);
+    echo json_encode(['success' => false, 'error' => $message]);
+    exit;
+}
+
+function hasPermission(array $keyPermissions, string $resource, string $action = 'read'): bool {
+    return isset($keyPermissions[$resource]) && in_array($action, $keyPermissions[$resource]);
+}
+
+function getInput(): array {
+    global $body;
+    return $body;
+}
